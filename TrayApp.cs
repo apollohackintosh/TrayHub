@@ -129,7 +129,9 @@ sealed class TrayApp : ApplicationContext
         _menu.Items.Add(new ToolStripSeparator());
 
         // Utilities
+        // Installed tools launch directly; missing ones live under "Install" in normal (clickable-looking) text.
         var tools = new ToolStripMenuItem("Utilities");
+        var missing = new List<Tool>();
         foreach (var t in Tools.All)
         {
             var target = Tools.Resolve(t);
@@ -139,12 +141,26 @@ sealed class TrayApp : ApplicationContext
                 item.Click += (_, _) => Safe(() => Tools.Launch(target));
                 tools.DropDownItems.Add(item);
             }
-            else if (t.WingetId != null)
+            else if (t.WingetId != null) missing.Add(t);
+        }
+        if (missing.Count > 0)
+        {
+            if (tools.DropDownItems.Count > 0) tools.DropDownItems.Add(new ToolStripSeparator());
+            var install = new ToolStripMenuItem($"Install ({missing.Count} not installed)");
+            foreach (var t in missing)
             {
-                var item = new ToolStripMenuItem($"Install {t.Title}…") { ToolTipText = $"{t.What} — installs {t.WingetId} with winget", ForeColor = SystemColors.GrayText };
+                var item = new ToolStripMenuItem($"{t.Title}  –  {t.What}") { ToolTipText = $"Installs {t.WingetId} with winget (plus any dependencies)" };
                 item.Click += (_, _) => Safe(() => Tools.Install(t));
-                tools.DropDownItems.Add(item);
+                install.DropDownItems.Add(item);
             }
+            if (missing.Count > 1)
+            {
+                install.DropDownItems.Add(new ToolStripSeparator());
+                var all = new ToolStripMenuItem($"Install all {missing.Count}") { Font = new Font(_menu.Font, FontStyle.Bold) };
+                all.Click += (_, _) => Safe(() => Tools.InstallMany(missing));
+                install.DropDownItems.Add(all);
+            }
+            tools.DropDownItems.Add(install);
         }
         _menu.Items.Add(tools);
 

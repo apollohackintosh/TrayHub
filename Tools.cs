@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace TrayHub;
@@ -95,11 +96,18 @@ static class Tools
 
     /// Opens a window that installs the tool with winget (bootstrapping winget first if it is
     /// missing). winget pulls in the tool's declared dependencies, e.g. runtimes.
-    public static void Install(Tool t)
+    public static void Install(Tool t) => InstallMany(new[] { t });
+
+    /// Installs several tools one after another in a single window.
+    public static void InstallMany(IReadOnlyList<Tool> tools)
     {
-        if (t.WingetId == null || !Shell.IsSafeId(t.WingetId)) return;
-        Shell.RunVisiblePowerShell($"Installing {t.Title}",
-            WingetProvider.Bootstrap + $"; winget install --id {t.WingetId} --exact --accept-package-agreements --accept-source-agreements");
+        var ok = tools.Where(t => t.WingetId != null && Shell.IsSafeId(t.WingetId)).ToList();
+        if (ok.Count == 0) return;
+        var steps = string.Join("; ", ok.Select(t =>
+            $"Write-Host ''; Write-Host '== {t.Title} ==' -ForegroundColor Cyan; " +
+            $"winget install --id {t.WingetId} --exact --accept-package-agreements --accept-source-agreements"));
+        Shell.RunVisiblePowerShell(ok.Count == 1 ? $"Installing {ok[0].Title}" : $"Installing {ok.Count} utilities",
+            WingetProvider.Bootstrap + "; " + steps);
         InvalidateCache();
     }
 }
