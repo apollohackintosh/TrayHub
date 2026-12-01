@@ -116,6 +116,14 @@ sealed class TrayApp : ApplicationContext
         { Font = new Font(_menu.Font, FontStyle.Bold) };
         head.Click += (_, _) => ShowWindow();
         _menu.Items.Add(head);
+        var winget = _c.Providers[0];
+        if (!winget.IsInstalled)
+        {
+            var fix = new ToolStripMenuItem("⚠ winget is missing – " + winget.Installer.Label) { ForeColor = Color.Firebrick };
+            fix.Click += (_, _) => Safe(winget.Installer.Run);
+            _menu.Items.Add(fix);
+        }
+        if (_c.Busy) Add(_menu.Items, "Stop", _c.Cancel);
         Add(_menu.Items, "Check for updates now", async () => { await _c.CheckAsync(); MaybeNotify(); }, !_c.Busy);
         Add(_menu.Items, "Update all", async () => { ShowWindow(); await _c.UpgradeAsync(_c.Visible.ToList()); }, !_c.Busy && n > 0);
         _menu.Items.Add(new ToolStripSeparator());
@@ -171,10 +179,22 @@ sealed class TrayApp : ApplicationContext
         var mgrs = new ToolStripMenuItem("Package managers");
         foreach (var p in _c.Providers)
         {
-            var it = new ToolStripMenuItem(p.IsInstalled ? p.Name : p.Name + " (not installed)")
-            { Checked = p.IsInstalled && _s.IsEnabled(p.Name), Enabled = p.IsInstalled };
-            it.Click += (_, _) => { _s.Managers[p.Name] = !_s.IsEnabled(p.Name); SettingsStore.Save(_s); };
-            mgrs.DropDownItems.Add(it);
+            if (p.IsInstalled)
+            {
+                var it = new ToolStripMenuItem(p.Name) { Checked = _s.IsEnabled(p.Name), ToolTipText = "Include in update checks" };
+                it.Click += (_, _) => { _s.Managers[p.Name] = !_s.IsEnabled(p.Name); SettingsStore.Save(_s); };
+                mgrs.DropDownItems.Add(it);
+            }
+            else
+            {
+                var (label, run) = p.Installer;
+                Add(mgrs.DropDownItems, label, run);
+            }
+        }
+        if (_c.Providers[0].IsInstalled)
+        {
+            mgrs.DropDownItems.Add(new ToolStripSeparator());
+            Add(mgrs.DropDownItems, _c.Providers[0].Installer.Label, _c.Providers[0].Installer.Run);
         }
         set.DropDownItems.Add(mgrs);
 

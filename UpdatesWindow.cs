@@ -133,7 +133,7 @@ sealed class UpdatesWindow : Form
             it.SubItems.Add(u.Current);
             it.SubItems.Add(u.Available);
             it.SubItems.Add(u.Status.Length > 0 ? u.Status : u.ExplicitOnly ? "Skipped by winget --all" : "");
-            if (u.Status.StartsWith("Failed") || u.Status.StartsWith("Cancelled")) it.ForeColor = Color.Firebrick;
+            if (u.Status.StartsWith("Failed") || u.Status.StartsWith("Cancelled") || u.Status == "Stopped") it.ForeColor = Color.Firebrick;
             else if (u.Status.StartsWith("Updat")) it.ForeColor = Color.FromArgb(0, 102, 180);
             _list.Items.Add(it);
         }

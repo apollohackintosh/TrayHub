@@ -42,12 +42,36 @@ sealed class UpdateCenter
 
     public void Cancel() => _cts?.Cancel();
 
+    /// One package operation at a time across every TrayHub process (tray app, test modes),
+    /// so two winget runs never fight over the same installer.
+    static readonly Semaphore Ops = new(1, 1, @"Local\TrayHub.PackageOps");
+
+    async Task<IDisposable> LockAsync(CancellationToken ct)
+    {
+        if (!Ops.WaitOne(0))
+        {
+            BusyText = "Waiting for another TrayHub update to finish…"; Raise();
+            while (!await Task.Run(() => Ops.WaitOne(1000))) ct.ThrowIfCancellationRequested();
+        }
+        return new Releaser();
+    }
+
+    sealed class Releaser : IDisposable { public void Dispose() => Ops.Release(); }
+
     public async Task CheckAsync()
     {
         if (Busy) return;
         Busy = true; BusyText = "Checking for updates…"; Raise();
         _cts = new CancellationTokenSource();
-        try { await CheckCoreAsync(_cts.Token); }
+        try
+        {
+            using (await LockAsync(_cts.Token))
+            {
+                BusyText = "Checking for updates…"; Raise();
+                await CheckCoreAsync(_cts.Token);
+            }
+        }
+        catch (OperationCanceledException) { Emit("Check cancelled."); }
         finally { Busy = false; BusyText = ""; Raise(); }
     }
 
@@ -55,11 +79,14 @@ sealed class UpdateCenter
     {
         var active = Providers.Where(p => p.IsInstalled && _s.IsEnabled(p.Name)).ToList();
         var errors = new List<string>();
+        var previous = Items;
+        // A failed check keeps that manager's last known list instead of reporting "no updates".
+        List<PendingUpdate> Keep(Provider p) => previous.Where(u => u.Manager == p.Name).ToList();
         var results = await Task.WhenAll(active.Select(async p =>
         {
             try { return await p.CheckAsync(ct); }
-            catch (OperationCanceledException) { return new List<PendingUpdate>(); }
-            catch (Exception ex) { lock (errors) errors.Add($"{p.Name}: {ex.Message}"); return new List<PendingUpdate>(); }
+            catch (OperationCanceledException) { return Keep(p); }
+            catch (Exception ex) { lock (errors) errors.Add($"{p.Name}: {ex.Message}"); return Keep(p); }
         }));
         Errors.Clear(); Errors.AddRange(errors);
         foreach (var e in errors) Emit("Check error – " + e);
@@ -76,24 +103,39 @@ sealed class UpdateCenter
         Power.SetEfficient(false); // installers inherit our priority; don't slow them down
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
-        int done = 0;
+        // App Installer replaces winget itself, so it always goes last.
+        var ordered = selected.OrderBy(u => u.Id.Equals(WingetProvider.AppInstallerId, StringComparison.OrdinalIgnoreCase)).ToList();
+        var index = ordered.Select((u, i) => (u.Key, i)).ToDictionary(x => x.Key, x => x.i + 1);
         try
         {
-            foreach (var group in selected.GroupBy(u => u.Manager))
+            using var _ = await LockAsync(ct);
+            foreach (var u in ordered) u.Status = "Queued";
+            Raise();
+            foreach (var group in ordered.GroupBy(u => u.Manager))
             {
                 var provider = Providers.First(p => p.Name == group.Key);
                 await provider.UpgradeAsync(group.ToList(),
-                    u => Post(() => { if (u.Status.StartsWith("Updating")) BusyText = $"Updating {u.Name} ({++done}/{selected.Count})…"; Raise(); }),
+                    u => Post(() =>
+                    {
+                        if (u.Status.StartsWith("Updating"))
+                            BusyText = $"{u.Name} ({index[u.Key]}/{ordered.Count}): {u.Status.Replace("Updating… ", "").Replace("Updating…", "")}".TrimEnd(' ', ':');
+                        Raise();
+                    }),
                     Emit, ct);
             }
-            var failed = selected.Where(u => !u.Status.StartsWith("Updated")).ToList();
-            Emit($"Finished: {selected.Count - failed.Count} updated, {failed.Count} not updated.");
+            static bool Ok(PendingUpdate u) => u.Status.StartsWith("Updated") || u.Status.StartsWith("Already");
+            int good = ordered.Count(Ok);
+            Emit($"Finished: {good} updated, {ordered.Count - good} not updated.");
             BusyText = "Re-checking…"; Raise();
-            var kept = selected.ToDictionary(u => u.Key, u => u.Status);
+            var kept = ordered.ToDictionary(u => u.Key, u => u.Status);
             await CheckCoreAsync(ct);
-            foreach (var u in Items) if (kept.TryGetValue(u.Key, out var st) && !st.StartsWith("Updated")) u.Status = st;
+            foreach (var u in Items) if (kept.TryGetValue(u.Key, out var st)) u.Status = st;
         }
-        catch (OperationCanceledException) { Emit("Cancelled."); }
+        catch (OperationCanceledException)
+        {
+            foreach (var u in ordered) if (u.Status is "Queued" || u.Status.StartsWith("Updating")) u.Status = "Stopped";
+            Emit("Stopped.");
+        }
         finally { Busy = false; BusyText = ""; Power.SetEfficient(true); Raise(); }
     }
 }

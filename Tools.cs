@@ -93,13 +93,13 @@ static class Tools
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
     }
 
-    /// Opens a console that runs winget install so the user can watch progress.
+    /// Opens a window that installs the tool with winget (bootstrapping winget first if it is
+    /// missing). winget pulls in the tool's declared dependencies, e.g. runtimes.
     public static void Install(Tool t)
     {
         if (t.WingetId == null || !Shell.IsSafeId(t.WingetId)) return;
-        Process.Start(new ProcessStartInfo("cmd.exe",
-            $"/d /c title Installing {t.Title} & winget install --id {t.WingetId} --exact --accept-package-agreements --accept-source-agreements & echo. & pause")
-        { UseShellExecute = true });
+        Shell.RunVisiblePowerShell($"Installing {t.Title}",
+            WingetProvider.Bootstrap + $"; winget install --id {t.WingetId} --exact --accept-package-agreements --accept-source-agreements");
         InvalidateCache();
     }
 }

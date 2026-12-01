@@ -19,6 +19,8 @@ static class Program
         if (args.Length >= 2 && args[0] == "--dump") return Dump(args[1]);
         // Renders the updates window after a real check to a PNG (layout testing).
         if (args.Length >= 2 && args[0] == "--snapshot") return Snapshot(args[1]);
+        // Headless upgrade test: TrayHub.exe --upgrade <package id> <log file>  (same code path as the window).
+        if (args.Length >= 3 && args[0] == "--upgrade") return UpgradeOne(args[1], args[2]);
 
         using var mutex = new Mutex(true, @"Local\TrayHub.Single", out bool first);
         using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\TrayHub.Show");
@@ -61,6 +63,33 @@ static class Program
         };
         Application.Run(w);
         return 0;
+    }
+
+    static int UpgradeOne(string id, string file)
+    {
+        var sb = new StringBuilder();
+        var c = new UpdateCenter(new Settings(), null);
+        c.Log += l => { lock (sb) { sb.AppendLine(l); try { File.WriteAllText(file, sb.ToString()); } catch { } } };
+        string lastBusy = "";
+        c.Changed += () =>
+        {
+            if (c.BusyText == lastBusy || c.BusyText.Length == 0) return;
+            lastBusy = c.BusyText;
+            lock (sb) { sb.AppendLine($"[{DateTime.Now:HH:mm:ss}] progress: {c.BusyText}"); try { File.WriteAllText(file, sb.ToString()); } catch { } }
+        };
+        Task.Run(c.CheckAsync).GetAwaiter().GetResult();
+        var target = c.Items.FirstOrDefault(u => u.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (target == null) { File.WriteAllText(file, sb + $"RESULT: {id} has no pending update\n"); return 2; }
+        sb.AppendLine($"before: {target.Id} {target.Current} -> {target.Available}");
+        Task.Run(() => c.UpgradeAsync(new[] { target })).GetAwaiter().GetResult();
+        var still = c.Items.FirstOrDefault(u => u.Key == target.Key);
+        sb.AppendLine($"status: {target.Status}");
+        bool recheckOk = !c.Errors.Any(e => e.StartsWith(target.Manager + ":"));
+        sb.AppendLine(!recheckOk ? $"RESULT: re-check failed ({string.Join("; ", c.Errors)}), status {target.Status}"
+            : still == null ? "RESULT: updated, no longer listed after re-check"
+            : $"RESULT: still listed ({still.Current} -> {still.Available}) {still.Status}");
+        File.WriteAllText(file, sb.ToString());
+        return still == null && recheckOk ? 0 : 1;
     }
 
     static int Dump(string file)
